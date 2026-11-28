@@ -1,5 +1,23 @@
-# local secrets / settings
+# Sensitive credentials and OAuth secrets
+config.bzg
 config.json
-# installed with "bzg install"
+
+# Local SSL/TLS certificates and private keys
+cert/
+*.pem
+*.key
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Installed with "bzg install"
 lib/
 *.log
+
+# Local tool settings
+.claude/settings.local.json
+
+# Raw Gemini brand originals (large; processed copies live in public/brand)
+docs/brand/*.jpg

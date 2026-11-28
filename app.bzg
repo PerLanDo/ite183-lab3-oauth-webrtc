@@ -1,0 +1,423 @@
+// ITE183 Lab 3: Google + GitHub OAuth 2.0 and multi-user WebRTC video call with chat.
+// Based on the starter app.bzg from msuiit-ph/BSL_OAuth_and_WebRTC (BSL v1.3.4, "http" package).
+// Changes from the starter are marked "Lab 3 change".
+
+include("lib/http.bzg");
+include("config.bzg");
+
+// HTTPS on port 443, as in the starter. To use another port, change it here and add
+// ":<port>" to baseUrl and both redirect URIs in config.bzg.
+var server = http(443, 16, 8, 0, 16);
+var maxParticipants = 8;
+var participantSessions = [null, null, null, null, null, null, null, null];
+// Lab 3 change: one array per field (strings/numbers only) instead of an array of objects.
+// BSL 1.3.4 has no reference counting: an object kept in an array and also held by a local
+// variable was freed at the end of a handler and its memory reused ("use after free"),
+// which garbled participant data and then crashed the server under reconnect load.
+var participantName = [null, null, null, null, null, null, null, null];
+var participantPicture = [null, null, null, null, null, null, null, null];
+var participantProvider = [null, null, null, null, null, null, null, null];
+var participantAvatar = [null, null, null, null, null, null, null, null];
+var participantVideo = [1, 1, 1, 1, 1, 1, 1, 1];
+var participantAudio = [1, 1, 1, 1, 1, 1, 1, 1];
+// Lab 3 change: room code per connection. null = connected but has not sent "hello" yet.
+var participantRoom = [null, null, null, null, null, null, null, null];
+var roomAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+// JSON text for one participant, built fresh each time (never stored).
+function userJson(id) {
+    return stringifyJSON({name: participantName[id], picture: participantPicture[id],
+        provider: participantProvider[id], avatar: participantAvatar[id],
+        video: participantVideo[id], audio: participantAudio[id]});
+}
+
+// {"kind":"<kind>","id":<id>,"user":{...}} built as text so no stored object is nested.
+function userMessage(kind, id) {
+    return "{\"kind\":\"" + kind + "\",\"id\":" + id + ",\"user\":" + userJson(id) + "}";
+}
+
+function isSuccess(response) {
+    if (response == null) {
+        return false;
+    }
+    return substr(response, 0, 5) == "HTTP/" && substr(response, 9, 3) == "200";
+}
+
+// OAuth 2.0 authorization-code flow, second half: check state, swap the code
+// for an access token (server-side, with the client secret), read the profile,
+// and start a cookie session.
+function finishLogin(tokenUrl, clientId, clientSecret, redirectUri, profileUrl) {
+    if (server.oauthValidateState() != 1) {
+        // Lab 3 change: back to the login page with a message instead of a plain-text error.
+        server.redirect("/?error=state");
+        return;
+    }
+    var code = server.getQuery("code");
+    if (code == null) {
+        server.redirect("/?error=denied");
+        return;
+    }
+    var response = server.oauthExchangeCode(tokenUrl, clientId, clientSecret, redirectUri, code);
+    if (!isSuccess(response)) {
+        server.sendResponse("Could not exchange the authorization code.", "text/plain", 502);
+        return;
+    }
+    var token = server.oauthGetAccessToken(server.getResponseBody(response));
+    if (token == null) {
+        server.sendResponse("The provider did not return an access token.", "text/plain", 502);
+        return;
+    }
+    var headers = "Authorization: Bearer " + token + "\r\nAccept: application/json\r\n";
+    var profileResponse = server.requestGET(profileUrl, headers);
+    if (!isSuccess(profileResponse)) {
+        server.sendResponse("Could not retrieve the provider profile.", "text/plain", 502);
+        return;
+    }
+    var sessionId = server.oauthSessionCreate(server.getResponseBody(profileResponse));
+    if (sessionId == null) {
+        server.sendResponse("The profile was invalid or the session store is full.", "text/plain", 503);
+        return;
+    }
+    server.oauthSessionClear();
+    server.addHeader("Set-Cookie: bsl_session=" + sessionId +
+        "; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=Lax");
+    server.redirect("/");
+}
+
+// Lab 3 change: messages only go to people in the same room.
+function broadcastRoom(room, skipId, text) {
+    for (var i = 0; i < maxParticipants; i = i + 1) {
+        if (i != skipId && participantSessions[i] != null && participantRoom[i] == room) {
+            server.send(i, text);
+        }
+    }
+}
+
+function removePeer(clientId) {
+    if (participantSessions[clientId] != null) {
+        var room = participantRoom[clientId];
+        participantSessions[clientId] = null;
+        participantName[clientId] = null;
+        participantPicture[clientId] = null;
+        participantProvider[clientId] = null;
+        participantAvatar[clientId] = null;
+        participantRoom[clientId] = null;
+        if (room != null) {
+            broadcastRoom(room, -1, stringifyJSON({kind: "left", id: clientId}));
+        }
+    }
+}
+
+function profileField(profile, key) {
+    // Missing object properties raise runtime errors in BSL.
+    if (regex("\"" + key + "\":", stringifyJSON(profile)) == "") {
+        return null;
+    }
+    try {
+        return profile[key];
+    } catch (error) {
+        return null;
+    }
+}
+
+// Lab 3 change: 0/1 flag from a client message (anything else counts as 1).
+function flag(message, key) {
+    var value = profileField(message, key);
+    if (value.type == "number" && value == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+// true when every character of text is in allowed (BSL regex has no [classes]).
+function onlyChars(text, allowed) {
+    for (var i = 0; i < text.size; i = i + 1) {
+        var c = substr(text, i, 1);
+        var ok = false;
+        for (var j = 0; j < allowed.size; j = j + 1) {
+            if (substr(allowed, j, 1) == c) {
+                ok = true;
+            }
+        }
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Lab 3 change: room codes are 6 characters, uppercase letters and digits without 0/O/1/I.
+function validRoom(code) {
+    if (code.type != "string" || code.size != 6) {
+        return false;
+    }
+    return onlyChars(code, roomAlphabet);
+}
+
+// Lab 3 change: display name chosen in Settings (1-40 bytes), else the provider name.
+function displayName(value, fallback) {
+    if (value.type == "string" && value.size > 0 && value.size <= 40) {
+        return value;
+    }
+    return fallback;
+}
+
+// Lab 3 change: avatar is "photo" (provider picture), "c0".."c7" (colour) or "e0".."e7" (emoji).
+function avatarChoice(value) {
+    if (value.type != "string") {
+        return "photo";
+    }
+    if (value == "photo") {
+        return value;
+    }
+    if (value.size == 2) {
+        var kind = substr(value, 0, 1);
+        if ((kind == "c" || kind == "e") && onlyChars(substr(value, 1, 1), "01234567")) {
+            return value;
+        }
+    }
+    return "photo";
+}
+
+function hasExt(name, ext) {
+    var n = name.size;
+    var e = ext.size;
+    if (n <= e) {
+        return false;
+    }
+    var tail = substr(name, n - e, e);
+    return tail == ext;
+}
+
+// Lab 3 change: brand assets. Only flat names like /brand/logo-mark.svg are allowed:
+// lowercase letters, digits, "-" and one "." before svg/png/webp/jpg. No "/", no "..",
+// so nothing outside public/brand can be read. (BSL regex has no [classes] or (a|b).)
+function isBrandAsset(path) {
+    var prefix = "/brand/";
+    if (path.size <= prefix.size || path.size > 64) {
+        return false;
+    }
+    var head = substr(path, 0, prefix.size);
+    if (head != prefix) {
+        return false;
+    }
+    var name = substr(path, prefix.size, path.size - prefix.size);
+    if (!onlyChars(name, "abcdefghijklmnopqrstuvwxyz0123456789-.")) {
+        return false;
+    }
+    var dots = 0;
+    for (var i = 0; i < name.size; i = i + 1) {
+        if (substr(name, i, 1) == ".") {
+            dots = dots + 1;
+        }
+    }
+    if (dots != 1) {
+        return false;
+    }
+    return hasExt(name, ".svg") || hasExt(name, ".png") || hasExt(name, ".webp") || hasExt(name, ".jpg");
+}
+
+server.get = function (path, request) {
+    if (isBrandAsset(path)) {
+        server.addHeader("Cache-Control: public, max-age=86400");
+        var file = "public" + path;
+        if (hasExt(path, ".svg")) {
+            // sendFile labels .svg as application/octet-stream, which browsers refuse to render.
+            var svg = readFile(file);
+            if (svg == null || svg == "") {
+                server.sendResponse("Not found.", "text/plain", 404);
+            } else {
+                server.sendResponse(svg, "image/svg+xml", 200);
+            }
+        } else {
+            server.sendFile(file);
+        }
+        gc();
+        return;
+    }
+    server.addHeader("Cache-Control: no-store");
+    if (path == "/") {
+        server.sendFile("public/index.html");
+    } else if (path == "/login/google") {
+        if (server.oauthStart("https://accounts.google.com/o/oauth2/v2/auth",
+            googleClientId, googleRedirectUri, "openid email profile") != 1) {
+            server.sendResponse("Could not start Google login.", "text/plain", 500);
+        }
+    } else if (path == "/login/github") {
+        if (server.oauthStart("https://github.com/login/oauth/authorize",
+            githubClientId, githubRedirectUri, "read:user") != 1) {
+            server.sendResponse("Could not start GitHub login.", "text/plain", 500);
+        }
+    } else if (path == "/google-callback") {
+        finishLogin("https://oauth2.googleapis.com/token", googleClientId,
+            googleClientSecret, googleRedirectUri, "https://openidconnect.googleapis.com/v1/userinfo");
+    } else if (path == "/github-callback") {
+        finishLogin("https://github.com/login/oauth/access_token", githubClientId,
+            githubClientSecret, githubRedirectUri, "https://api.github.com/user");
+    } else if (path == "/api/me") {
+        var profile = server.oauthSessionGet();
+        if (profile == null) {
+            server.sendResponse("Sign in required.", "text/plain", 401);
+        } else {
+            server.sendResponse(profile, "application/json", 200);
+        }
+    } else {
+        server.sendResponse("Not found.", "text/plain", 404);
+    }
+    gc();
+};
+
+server.post = function (path, request) {
+    server.addHeader("Cache-Control: no-store");
+    if (path == "/logout") {
+        if (server.getHeader("Origin") != baseUrl) {
+            server.sendResponse("Invalid request origin.", "text/plain", 403);
+        } else {
+            var sessionId = server.getCookie("bsl_session");
+            if (sessionId != null) {
+                for (var i = 0; i < maxParticipants; i = i + 1) {
+                    if (participantSessions[i] == sessionId) {
+                        removePeer(i);
+                        server.close(i);
+                    }
+                }
+            }
+            server.oauthSessionClear();
+            server.addHeader("Set-Cookie: bsl_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
+            server.sendResponse("Signed out.", "text/plain", 200);
+        }
+    } else {
+        server.sendResponse("Not found.", "text/plain", 404);
+    }
+    gc();
+};
+
+// WebSocket signaling: only signed-in users from our own origin may connect to /signal.
+server.onConnect = function (clientId, path) {
+    var profileJson = server.oauthSessionGet();
+    if (path != "/signal" || server.getHeader("Origin") != baseUrl || profileJson == null) {
+        server.close(clientId);
+    } else {
+        var profile = parseJSON(profileJson);
+        var name = profileField(profile, "name");
+        if (name.type != "string" || name == "") {
+            name = profileField(profile, "login");
+        }
+        if (name.type != "string" || name == "") {
+            name = "Participant";
+        }
+        var picture = profileField(profile, "picture");
+        if (picture.type != "string") {
+            picture = profileField(profile, "avatar_url");
+        }
+        if (picture.type != "string") {
+            picture = "";
+        }
+        // Lab 3 change: remember which provider the user came from (GitHub profiles have "login").
+        var provider = "google";
+        var login = profileField(profile, "login");
+        if (login.type == "string") {
+            provider = "github";
+        }
+        participantSessions[clientId] = server.getCookie("bsl_session");
+        participantRoom[clientId] = null;
+        participantName[clientId] = name;
+        participantPicture[clientId] = picture;
+        participantProvider[clientId] = provider;
+        participantAvatar[clientId] = "photo";
+        participantVideo[clientId] = 1;
+        participantAudio[clientId] = 1;
+        // Lab 3 change: nobody is announced yet; the client must send {kind:"hello", room} first.
+    }
+    gc();
+};
+
+// Lab 3 change: put a connection into a room and introduce it to the others in that room.
+function enterRoom(clientId, incoming) {
+    var room = profileField(incoming, "room");
+    if (!validRoom(room)) {
+        server.send(clientId, stringifyJSON({kind: "error", reason: "room"}));
+        return;
+    }
+    participantName[clientId] = displayName(profileField(incoming, "name"), participantName[clientId]);
+    participantAvatar[clientId] = avatarChoice(profileField(incoming, "avatar"));
+    participantVideo[clientId] = 1;
+    participantAudio[clientId] = 1;
+    participantRoom[clientId] = room;
+    // room is 6 characters from roomAlphabet, so it is safe to put inside the JSON text.
+    server.send(clientId, "{\"kind\":\"self\",\"id\":" + clientId + ",\"room\":\"" + room +
+        "\",\"user\":" + userJson(clientId) + "}");
+    for (var i = 0; i < maxParticipants; i = i + 1) {
+        if (i != clientId && participantSessions[i] != null && participantRoom[i] == room) {
+            server.send(clientId, userMessage("existing", i));
+            server.send(i, userMessage("joined", clientId));
+        }
+    }
+}
+
+server.onData = function (message, clientId) {
+    if (participantSessions[clientId] != null) {
+        var incoming = parseJSON(message);
+        if (incoming.type != "object") {
+            return;
+        }
+        var kind = profileField(incoming, "kind");
+        var room = participantRoom[clientId];
+        if (room == null) {
+            if (kind == "hello") {
+                enterRoom(clientId, incoming);
+            }
+        } else if (kind == "signal") {
+            var target = profileField(incoming, "target");
+            var data = profileField(incoming, "data");
+            if (target.type == "number" && target >= 0 && target < maxParticipants &&
+                int(target) == target && target != clientId && participantSessions[target] != null &&
+                participantRoom[target] == room && data.type == "object") {
+                server.send(target, stringifyJSON({kind: "signal", from: clientId, data: data}));
+            }
+        } else if (kind == "chat") {
+            var text = profileField(incoming, "text");
+            if (text.type == "string" && text.size > 0 && text.size <= 1000) {
+                var outgoing = stringifyJSON({kind: "chat", from: clientId, text: text});
+                broadcastRoom(room, -1, outgoing);
+            }
+        } else if (kind == "media") {
+            // Lab 3 change: relay camera/microphone on/off so tiles can show mute badges.
+            var video = flag(incoming, "video");
+            var audio = flag(incoming, "audio");
+            participantVideo[clientId] = video;
+            participantAudio[clientId] = audio;
+            var update = stringifyJSON({kind: "media", from: clientId, video: video, audio: audio});
+            broadcastRoom(room, clientId, update);
+        } else if (kind == "profile") {
+            // Lab 3 change: name/avatar changed in Settings during a call.
+            var newName = displayName(profileField(incoming, "name"), participantName[clientId]);
+            var newAvatar = avatarChoice(profileField(incoming, "avatar"));
+            participantName[clientId] = newName;
+            participantAvatar[clientId] = newAvatar;
+            broadcastRoom(room, -1, stringifyJSON({kind: "profile", from: clientId, name: newName, avatar: newAvatar}));
+        }
+    }
+    gc();
+};
+
+server.onDisconnect = function (clientId) {
+    removePeer(clientId);
+    gc();
+};
+
+// Lab 3 change: warn when config.bzg still holds the placeholder values.
+if (googleClientId == "YOUR_GOOGLE_CLIENT_ID" || googleClientSecret == "YOUR_GOOGLE_CLIENT_SECRET") {
+    print("WARNING: Google OAuth is not configured. Put your client ID and secret in config.bzg, then restart.");
+}
+if (githubClientId == "YOUR_GITHUB_CLIENT_ID" || githubClientSecret == "YOUR_GITHUB_CLIENT_SECRET") {
+    print("WARNING: GitHub OAuth is not configured. Put your client ID and secret in config.bzg, then restart.");
+}
+
+if (server.enableTLS(certificatePath, privateKeyPath) == -1) {
+    print("TLS setup failed; the video call server was not started.");
+    print("Generate cert/cert.pem and cert/key.pem first (see the SSL certificate section of README.md).");
+} else {
+    print("Open " + baseUrl);
+    server.run();
+}

@@ -1,21 +1,22 @@
 # Decision log
 
+Decisions 1–15 (2026-11-23) described a first prototype: a custom short-polling server on BSL_Socket over plain HTTP, 1:1 rooms, and no GitHub sign-in. They are **superseded** by the official lab instructions and starter repo. The old version is still in git history (commit `16f1894` and earlier).
+
 | # | Date | Decision | By |
 |---|------|----------|----|
-| 1 | 2026-11-23 | All server-side code is BSL (`.bzg`). Only browser HTML/CSS/vanilla JS is allowed besides it. No Node, Python, frameworks or Firebase in the app. | owner |
-| 2 | 2026-11-23 | Local only, `http://localhost:3000`. No deployment, no cloud backend. | owner |
-| 3 | 2026-11-23 | Signaling and chat use short polling (`POST /send`, `GET /poll` about every 500 ms), not WebSocket. | owner |
-| 4 | 2026-11-23 | Server handles one connection at a time with BSL_Socket; no threads. | owner |
-| 5 | 2026-11-23 | No ICE servers; host candidates only (one machine or one LAN). | owner |
-| 6 | 2026-11-23 | Sign-in with Google, GitHub and Facebook as far as strict BSL allows; each gap goes in `GAPS.md` with reason and evidence. | owner |
-| 7 | 2026-11-23 | No non-BSL helper (e.g. a Node proxy) without asking the owner first. | owner |
-| 8 | 2026-11-23 | Client IDs live in `config.json` (git-ignored); `config.example.json` is committed. No secrets in git. | owner |
-| 9 | 2026-11-23 | Only signed-in sessions may join, send or poll; room messages go only to that room. | owner |
-| 10 | 2026-11-23 | Nobody enters passwords or credentials for the owner; provider consoles are the owner's job. | owner |
-| 11 | 2026-11-23 | Port is read from `config.json` (`"port"`, default 3000) because another app on the owner's PC already listens on 3000. Dev testing uses 3001. | proposed by Claude, review later |
-| 12 | 2026-11-23 | A `devLogin` option (config flag, default off) gives a name-only sign-in so the call can be tested without provider credentials. Must be off for the graded demo. | proposed by Claude, review later |
-| 13 | 2026-11-23 | Rooms hold at most 2 people (1:1 calls). | proposed by Claude, review later |
-| 14 | 2026-11-23 | Sessions use a per-tab `Authorization: Bearer` token in `sessionStorage`, not cookies, so two tabs of one browser can be two users. | proposed by Claude, review later |
-| 15 | 2026-11-23 | Google ID token: server decodes the payload and checks `aud`, `iss`, `exp`, but cannot verify the signature. Labelled "unverified identity, lab demo only". | proposed by Claude, review later |
+| 16 | 2026-11-24 | Rebuild on the starter repo `msuiit-ph/BSL_OAuth_and_WebRTC`: `app.bzg` with the BSL v1.3.4 `http` package (HTTPS, OAuth helpers, WebSocket). | owner (lab instructions) |
+| 17 | 2026-11-24 | Sign-in with Google and GitHub OAuth 2.0 (authorization code flow, server-side code exchange). Facebook is dropped (not in the lab). | owner (lab instructions) |
+| 18 | 2026-11-24 | Secrets live in `config.bzg` (git-ignored). `config.example.bzg` with placeholders is committed. `*.pem` is git-ignored. | owner (lab instructions) |
+| 19 | 2026-11-24 | Local HTTPS on port 443 with a self-signed certificate in `cert/`. Port configurable via `serverPort`. | proposed by Claude |
+| 20 | 2026-11-24 | Group calls of up to 8 people (mesh), per the starter. STUN `stun.l.google.com` kept from the starter. | starter |
+| 21 | 2026-11-24 | Whole UI lives in `public/index.html` (redesigned login, video grid, controls, chat), as the lab asks. | owner (lab instructions) |
+| 22 | 2026-11-24 | Added a `media` WebSocket message so tiles can show mic/camera state. | proposed by Claude |
+| 23 | 2026-11-24 | Brand "Huddle" (assets in `public/brand/`, guide in `docs/brand/BRAND.md`), served by a locked-down `/brand/*` route. Gemini originals in `docs/brand/*.jpg` are git-ignored. | owner |
+| 24 | 2026-11-24 | Rooms by 6-character code: the lobby has **Create a new room** and **Join** with a code. Messages are only relayed within a room. Invite links use `/?room=CODE`. | owner |
+| 25 | 2026-11-24 | Settings dialog: display name (1–40 bytes) and avatar (provider photo, 8 colours, 8 emoji), stored in localStorage and sent to the room via `hello` / `profile`. The server checks every value. | owner |
+| 26 | 2026-11-24 | Server keeps participant data in per-field arrays of strings/numbers, never objects in arrays (BSL 1.3.4 use-after-free crash under reconnect load). | proposed by Claude |
+| 27 | 2026-11-29 | Match the lab instruction exactly where it names something: port 443 fixed in `app.bzg` (no `serverPort`), `YOUR_...` placeholders in `config.example.bzg`, the instruction's `.gitignore` list (including `cert/`, so the certificate guide moved into `README.md`), the starter's `LICENSE`, and the element IDs `#session-status`, `#error`, `#identity`, `#status`. Replaces the `serverPort` part of #19. | owner |
+| 28 | 2026-11-29 | Solo submission: README lists one member; the multi-user demo uses two browsers (Google and GitHub accounts). | owner |
 
 Deadline: Lab 3 and Lab 5 repos due **2026-11-29**.
+

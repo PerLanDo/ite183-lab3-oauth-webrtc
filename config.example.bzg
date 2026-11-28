@@ -1,0 +1,18 @@
+// Copy this file to config.bzg (git-ignored) and put in your own values.
+//   PowerShell:  Copy-Item config.example.bzg config.bzg
+// NEVER commit config.bzg: it holds your OAuth client secrets.
+//
+// Google: Cloud Console > APIs & Services > Credentials > OAuth client ID (Web application)
+//   Authorized redirect URI: https://localhost/google-callback
+// GitHub: Settings > Developer settings > OAuth Apps > New OAuth App
+//   Homepage URL: https://localhost   Callback URL: https://localhost/github-callback
+
+var googleClientId = "YOUR_GOOGLE_CLIENT_ID";
+var googleClientSecret = "YOUR_GOOGLE_CLIENT_SECRET";
+var githubClientId = "YOUR_GITHUB_CLIENT_ID";
+var githubClientSecret = "YOUR_GITHUB_CLIENT_SECRET";
+var baseUrl = "https://localhost";
+var googleRedirectUri = "https://localhost/google-callback";
+var githubRedirectUri = "https://localhost/github-callback";
+var certificatePath = "cert/cert.pem";
+var privateKeyPath = "cert/key.pem";
