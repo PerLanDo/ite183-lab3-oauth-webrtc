@@ -47,4 +47,4 @@ RULES FOR ALL IMAGES
 1. Download each image and save it in `public/brand/` with the file name Gemini labelled it with.
 2. Check the logos: "huddle" is spelled correctly, the mark is centered, and it still looks like three heads when shrunk to a tiny size.
 3. If one image comes out off-style, regenerate just that one with: *"Regenerate only <file name>, same brand rules as before, fix: <what's wrong>."*
-4. Tell Claude when the files are in `public/brand/`. Claude will trace the logo mark into a crisp SVG for the UI and wire the images into the redesign.
+4. Save the files in `public/brand/`. The logo mark is then traced into a crisp SVG for the UI, and the images are wired into the redesign.
