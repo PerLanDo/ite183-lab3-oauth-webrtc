@@ -320,7 +320,7 @@ This lab was done solo.
 - [x] Session cookie is `HttpOnly; Secure; SameSite=Lax`. `/logout` and the WebSocket check `Origin`.
 - [x] Git history checked on all branches (2026-11-29): no `config.bzg`, `.pem` or `.key` file was ever committed, and searching `git log --all -p` for client secrets and private keys finds nothing. Run these again before submitting; both should print nothing:
   - `git log --all --name-only --pretty=format: | grep -E "config\.bzg$|\.pem$|\.key$"`
-  - `git log --all -p | grep -E "GOCSPX-|BEGIN .*PRIVATE KEY"`
+  - `git log --all -p | grep -E "GOCSPX-[A-Za-z0-9_-]{10}|BEGIN [A-Z ]*PRIVATE KEY-----"`
 - [ ] If the repo is private, add `jofelbatutay` as a collaborator.
 
 ## Troubleshooting
