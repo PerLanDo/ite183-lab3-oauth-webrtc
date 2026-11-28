@@ -16,8 +16,8 @@ Thumbs.db
 lib/
 *.log
 
-# Local tool settings
-.claude/settings.local.json
+# Local editor/tool settings
+.claude/
 
 # Raw Gemini brand originals (large; processed copies live in public/brand)
 docs/brand/*.jpg
